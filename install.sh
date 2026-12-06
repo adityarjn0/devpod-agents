@@ -6,6 +6,7 @@ export SHELL="${SHELL:-$(command -v bash || echo /bin/sh)}"
 
 mkdir -p "$HOME/.local/bin"
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+SHARED_BIN_DIR="${DEVPOD_AGENTS_SHARED_DIR:-/opt/devpod-agents/bin}"
 
 log() {
   printf '[devpod-agents] %s\n' "$*"
@@ -53,7 +54,30 @@ ensure_base_deps() {
   fi
 }
 
+use_shared_binary() {
+  local tool_name="$1"
+  local local_link_path="$2"
+  local shared_bin="$SHARED_BIN_DIR/$tool_name"
+
+  if [ "${DEVPOD_AGENTS_UPDATE:-0}" = "1" ]; then
+    return 1
+  fi
+
+  if [ -x "$shared_bin" ] && "$shared_bin" --version >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$local_link_path")"
+    ln -sf "$shared_bin" "$local_link_path"
+    log "Using shared $tool_name ($shared_bin -> $local_link_path)"
+    return 0
+  fi
+
+  return 1
+}
+
 install_ripgrep() {
+  if use_shared_binary "rg" "$HOME/.local/bin/rg"; then
+    return 0
+  fi
+
   if command -v rg >/dev/null 2>&1 && [ "${DEVPOD_AGENTS_UPDATE:-0}" != "1" ]; then
     log "rg already installed ($(command -v rg)); skipping."
     return 0
@@ -127,6 +151,15 @@ install_ripgrep() {
 }
 
 install_codex() {
+  if use_shared_binary "codex" "$HOME/.local/bin/codex"; then
+    for extra in codex-code-mode-host codex-exec-server; do
+      if [ -x "$SHARED_BIN_DIR/$extra" ]; then
+        ln -sf "$SHARED_BIN_DIR/$extra" "$HOME/.local/bin/$extra"
+      fi
+    done
+    return 0
+  fi
+
   if [ -x "$HOME/.local/bin/codex" ] && [ "${DEVPOD_AGENTS_UPDATE:-0}" != "1" ]; then
     log "codex already installed ($HOME/.local/bin/codex); skipping."
     return 0
@@ -137,6 +170,10 @@ install_codex() {
 }
 
 install_agy() {
+  if use_shared_binary "agy" "$HOME/.local/bin/agy"; then
+    return 0
+  fi
+
   if [ -x "$HOME/.local/bin/agy" ] && [ "${DEVPOD_AGENTS_UPDATE:-0}" != "1" ]; then
     log "agy already installed ($HOME/.local/bin/agy); skipping."
     return 0
@@ -151,6 +188,10 @@ install_agy() {
 }
 
 install_opencode() {
+  if use_shared_binary "opencode" "$HOME/.opencode/bin/opencode"; then
+    return 0
+  fi
+
   if [ -x "$HOME/.opencode/bin/opencode" ] && [ "${DEVPOD_AGENTS_UPDATE:-0}" != "1" ]; then
     log "opencode already installed ($HOME/.opencode/bin/opencode); skipping."
     return 0
@@ -200,9 +241,11 @@ EOF
 
 expose_paths() {
   link_global_bin "$HOME/.local/bin/codex" "codex"
-  if [ -x "$HOME/.local/bin/codex-code-mode-host" ]; then
-    link_global_bin "$HOME/.local/bin/codex-code-mode-host" "codex-code-mode-host"
-  fi
+  for extra in codex-code-mode-host codex-exec-server; do
+    if [ -x "$HOME/.local/bin/$extra" ]; then
+      link_global_bin "$HOME/.local/bin/$extra" "$extra"
+    fi
+  done
   link_global_bin "$HOME/.local/bin/agy" "agy"
   link_global_bin "$HOME/.opencode/bin/opencode" "opencode"
 
@@ -212,8 +255,10 @@ expose_paths() {
     fi
   fi
 
-  if [ ! -x /usr/bin/rg ] && [ ! -x /usr/local/bin/rg ] && [ -x "$HOME/.local/bin/rg" ]; then
-    link_global_bin "$HOME/.local/bin/rg" "rg"
+  if [ -x "$HOME/.local/bin/rg" ]; then
+    if [ -L "$HOME/.local/bin/rg" ] || { [ ! -x /usr/bin/rg ] && [ ! -x /usr/local/bin/rg ]; }; then
+      link_global_bin "$HOME/.local/bin/rg" "rg"
+    fi
   fi
 
   touch "$HOME/.profile" 2>/dev/null || true
@@ -302,14 +347,20 @@ import_auth_and_settings() {
 print_summary() {
   log "=== DevPod Coding Agents Summary ==="
   for cmd in rg codex agy opencode; do
-    local p ver
+    local p target ver
     p="$(command -v "$cmd" 2>/dev/null || echo 'missing')"
     if [ "$p" != "missing" ]; then
+      target="$(readlink -f "$p" 2>/dev/null || echo "$p")"
       ver="$("$cmd" --version 2>/dev/null | head -n 1 || echo 'installed')"
     else
+      target="missing"
       ver="not found"
     fi
-    log "  $cmd: $p ($ver)"
+    if [ "$target" != "$p" ]; then
+      log "  $cmd: $p -> $target ($ver)"
+    else
+      log "  $cmd: $p ($ver)"
+    fi
   done
   log "  codex auth:    $( [ -f "$HOME/.codex/auth.json" ] && echo present || echo missing )"
   log "  agy hub oauth: $( [ -f "$HOME/.gemini/jetski-standalone-oauth-token" ] && echo present || echo missing )"
